@@ -3,6 +3,7 @@ from aiogram.filters import CommandStart
 from aiogram.types import Message, CallbackQuery
 
 from keyboards import main_menu_kb
+from nav import close_menu
 
 router = Router(name="start")
 
@@ -19,5 +20,6 @@ async def cmd_start(message: Message, state):
 @router.callback_query(F.data == "menu:main")
 async def cb_main_menu(call: CallbackQuery, state):
     await state.clear()
-    await call.message.edit_text("Головне меню. Оберіть розділ:", reply_markup=main_menu_kb())
+    await close_menu(call)
+    await call.message.answer("Головне меню. Оберіть розділ:", reply_markup=main_menu_kb())
     await call.answer()

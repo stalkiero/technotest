@@ -2,15 +2,17 @@ from aiogram import Router, F
 from aiogram.types import CallbackQuery
 
 import database as db
-from keyboards import confirm_clear_kb, back_to_menu_kb, main_menu_kb
+from keyboards import confirm_clear_kb, main_menu_kb
 from timers import cancel_timer
+from nav import close_menu
 
 router = Router(name="clear")
 
 
 @router.callback_query(F.data == "menu:clear")
 async def cb_clear_ask(call: CallbackQuery):
-    await call.message.edit_text(
+    await close_menu(call)
+    await call.message.answer(
         "Ви впевнені, що хочете повністю очистити журнал?",
         reply_markup=confirm_clear_kb(),
     )
@@ -27,5 +29,6 @@ async def cb_clear_confirm(call: CallbackQuery):
         await conn.close()
     cancel_timer(user_id)
 
-    await call.message.edit_text("🗑 Журнал очищено.", reply_markup=main_menu_kb())
+    await close_menu(call)
+    await call.message.answer("🗑 Журнал очищено.", reply_markup=main_menu_kb())
     await call.answer("Журнал очищено")

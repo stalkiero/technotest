@@ -90,6 +90,16 @@ async def mark_active_exit_delayed(conn, new_planned_minutes):
     await conn.commit()
 
 
+async def update_active_exit_message(conn, chat_id, message_id):
+    """Оновлює вказівник на повідомлення, яке таймер повинен редагувати —
+    використовується, коли активну картку показуємо заново як нове повідомлення."""
+    await conn.execute(
+        "UPDATE active_exit SET chat_id = ?, message_id = ? WHERE id = 1",
+        (chat_id, message_id),
+    )
+    await conn.commit()
+
+
 async def clear_active_exit(conn):
     await conn.execute("DELETE FROM active_exit")
     await conn.commit()

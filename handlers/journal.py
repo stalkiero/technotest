@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from aiogram import Router, F, Bot
 from aiogram.types import CallbackQuery
@@ -14,8 +14,9 @@ from keyboards import (
     confirm_second_exit_kb,
     back_to_menu_kb,
 )
-from utils import now_str, parse_dt, exit_card_text
+from utils import parse_dt, exit_card_text, now
 from timers import active_timers, cancel_timer
+from nav import close_menu
 
 router = Router(name="journal")
 
@@ -23,7 +24,8 @@ router = Router(name="journal")
 @router.callback_query(F.data == "menu:journal")
 async def cb_journal_menu(call: CallbackQuery, state):
     await state.clear()
-    await call.message.edit_text("Оберіть тип виходу:", reply_markup=exit_types_kb())
+    await close_menu(call)
+    await call.message.answer("Оберіть тип виходу:", reply_markup=exit_types_kb())
     await call.answer()
 
 
@@ -42,11 +44,12 @@ async def cb_exit_type_chosen(call: CallbackQuery):
         await conn.close()
 
     if active:
-        # У користувача вже є активний вихід — показуємо його картку
-        await _render_active_card(call, active)
+        # У користувача вже є активний вихід — показуємо його карткою окремим повідомленням
+        await _render_active_card_new(call, active)
         return
 
-    await call.message.edit_text(
+    await close_menu(call)
+    await call.message.answer(
         f"{meta['title']}\nНатисніть «Вийшов», щоб зафіксувати початок.",
         reply_markup=exit_start_kb(type_key),
     )
@@ -54,7 +57,7 @@ async def cb_exit_type_chosen(call: CallbackQuery):
 
 
 async def _hour_key_now() -> str:
-    return db.hour_key_for(datetime.now())
+    return db.hour_key_for(now())
 
 
 @router.callback_query(F.data.startswith("exit:start:"))
@@ -71,14 +74,15 @@ async def cb_exit_start(call: CallbackQuery, bot: Bot):
         active = await db.get_active_exit(conn)
         if active:
             await conn.close()
-            await _render_active_card(call, active)
+            await _render_active_card_new(call, active)
             return
 
         hour_key = await _hour_key_now()
         count = await db.get_hour_count(conn, hour_key)
         if count >= 1:
             await conn.close()
-            await call.message.edit_text(
+            await close_menu(call)
+            await call.message.answer(
                 "⚠️ Це вже другий вихід за поточну годину.\n\n"
                 f"{meta['title']} — підтвердьте, якщо це навмисно.",
                 reply_markup=confirm_second_exit_kb(type_key),
@@ -106,7 +110,13 @@ async def cb_exit_force_start(call: CallbackQuery, bot: Bot):
 
 async def _do_start_exit(call: CallbackQuery, bot: Bot, type_key: str, meta: dict):
     user_id = call.from_user.id
-    start_dt = datetime.now()
+    start_dt = now()
+
+    await close_menu(call)
+    text = exit_card_text(meta["title"], start_dt, meta["minutes"], False,
+                           remaining_seconds=(meta["minutes"] * 60 if meta["minutes"] else None))
+    sent = await call.message.answer(text, reply_markup=exit_active_kb())
+
     conn = await db.get_connection(user_id)
     try:
         hour_key = db.hour_key_for(start_dt)
@@ -117,15 +127,12 @@ async def _do_start_exit(call: CallbackQuery, bot: Bot, type_key: str, meta: dic
             type_title=meta["title"],
             start_time=start_dt.strftime("%Y-%m-%d %H:%M:%S"),
             planned_minutes=meta["minutes"],
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
+            chat_id=sent.chat.id,
+            message_id=sent.message_id,
         )
     finally:
         await conn.close()
 
-    text = exit_card_text(meta["title"], start_dt, meta["minutes"], False,
-                           remaining_seconds=(meta["minutes"] * 60 if meta["minutes"] else None))
-    await call.message.edit_text(text, reply_markup=exit_active_kb())
     await call.answer("Вихід зафіксовано")
 
     cancel_timer(user_id)
@@ -133,14 +140,35 @@ async def _do_start_exit(call: CallbackQuery, bot: Bot, type_key: str, meta: dic
     active_timers[user_id] = task
 
 
-async def _render_active_card(call: CallbackQuery, active: dict):
+def _active_card_text(active: dict) -> str:
     start_dt = parse_dt(active["start_time"])
     planned = active["planned_minutes"]
     remaining = None
     if planned:
         deadline = start_dt + timedelta(minutes=planned)
-        remaining = (deadline - datetime.now()).total_seconds()
-    text = exit_card_text(active["type_title"], start_dt, planned, bool(active["delayed"]), remaining)
+        remaining = (deadline - now()).total_seconds()
+    return exit_card_text(active["type_title"], start_dt, planned, bool(active["delayed"]), remaining)
+
+
+async def _render_active_card_new(call: CallbackQuery, active: dict):
+    """Показує активну картку як НОВЕ повідомлення (закривши попереднє меню) і
+    переносить на нього вказівник таймера, щоб подальші оновлення йшли саме сюди."""
+    await close_menu(call)
+    text = _active_card_text(active)
+    sent = await call.message.answer(text, reply_markup=exit_active_kb())
+
+    conn = await db.get_connection(call.from_user.id)
+    try:
+        await db.update_active_exit_message(conn, sent.chat.id, sent.message_id)
+    finally:
+        await conn.close()
+    await call.answer()
+
+
+async def _render_active_card_inplace(call: CallbackQuery, active: dict):
+    """Оновлює саму активну картку на місці (використовується для кнопок на ній самій,
+    напр. «Затримка») — це не меню, а робочий статус, що живе однією карткою."""
+    text = _active_card_text(active)
     try:
         await call.message.edit_text(text, reply_markup=exit_active_kb())
     except TelegramBadRequest:
@@ -163,14 +191,14 @@ async def cb_exit_delay(call: CallbackQuery):
     finally:
         await conn.close()
 
-    await _render_active_card(call, active)
+    await _render_active_card_inplace(call, active)
     await call.answer(f"Додано +{DELAY_MINUTES} хв, позначено як затримка")
 
 
 @router.callback_query(F.data == "exit:return")
 async def cb_exit_return(call: CallbackQuery):
     user_id = call.from_user.id
-    end_dt = datetime.now()
+    end_dt = now()
     conn = await db.get_connection(user_id)
     try:
         active = await db.get_active_exit(conn)
@@ -198,10 +226,9 @@ async def cb_exit_return(call: CallbackQuery):
         f"{start_dt.strftime('%H:%M')}–{end_dt.strftime('%H:%M')} — "
         f"{active['type_title'].split(' ', 1)[-1]}{delayed_suffix}"
     )
-    try:
-        await call.message.edit_text(text, reply_markup=back_to_menu_kb())
-    except TelegramBadRequest:
-        pass
+    # Звіт по цьому виходу приходить окремим повідомленням, а сама картка з таймером закривається
+    await close_menu(call)
+    await call.message.answer(text, reply_markup=back_to_menu_kb())
     await call.answer()
 
 
@@ -219,14 +246,7 @@ async def _timer_loop(bot: Bot, user_id: int):
             if not active:
                 return
 
-            start_dt = parse_dt(active["start_time"])
-            planned = active["planned_minutes"]
-            remaining = None
-            if planned:
-                deadline = start_dt + timedelta(minutes=planned)
-                remaining = (deadline - datetime.now()).total_seconds()
-
-            text = exit_card_text(active["type_title"], start_dt, planned, bool(active["delayed"]), remaining)
+            text = _active_card_text(active)
             try:
                 await bot.edit_message_text(
                     text,
