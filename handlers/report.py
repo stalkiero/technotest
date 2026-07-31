@@ -3,6 +3,7 @@ from aiogram.types import CallbackQuery
 
 import database as db
 from keyboards import back_to_menu_kb
+from nav import close_menu
 
 router = Router(name="report")
 
@@ -25,5 +26,6 @@ async def cb_report(call: CallbackQuery):
             lines.append(f"• {start_time}–{end_time} — {title}{suffix}")
         text = "\n".join(lines)
 
-    await call.message.edit_text(text, reply_markup=back_to_menu_kb())
+    await close_menu(call)
+    await call.message.answer(text, reply_markup=back_to_menu_kb())
     await call.answer()

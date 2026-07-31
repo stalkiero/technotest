@@ -1,18 +1,24 @@
+import logging
+
 from aiogram import Router, F
 from aiogram.types import CallbackQuery, Message, InputMediaPhoto
 from aiogram.fsm.context import FSMContext
+from aiogram.exceptions import TelegramBadRequest
 
 from states import HomeworkStates
 from keyboards import cancel_kb, homework_pages_done_kb, homework_task_done_kb, main_menu_kb
+from nav import close_menu
 
 router = Router(name="homework")
+log = logging.getLogger(__name__)
 
 
 @router.callback_query(F.data == "menu:homework")
 async def cb_homework_start(call: CallbackQuery, state: FSMContext):
     await state.clear()
     await state.set_state(HomeworkStates.date)
-    await call.message.edit_text(
+    await close_menu(call)
+    await call.message.answer(
         "📝 Формування Д/З\n\nКрок 1/6. Введіть дату (наприклад, 31.08.2026):",
         reply_markup=cancel_kb(),
     )
@@ -79,14 +85,25 @@ async def hw_pages_done(call: CallbackQuery, state: FSMContext):
         await call.answer("Спочатку завантажте хоча б одну сторінку.", show_alert=True)
         return
 
-    header = f"*{_header(data)}*"
-    if len(pages) == 1:
-        await call.message.answer_photo(pages[0], caption=header, parse_mode="Markdown")
-    else:
-        media = [InputMediaPhoto(media=fid) for fid in pages]
-        media[0].caption = header
-        media[0].parse_mode = "Markdown"
-        await call.message.answer_media_group(media)
+    header = _header(data)  # без Markdown-розмітки, щоб не ловити помилки парсингу
+    await close_menu(call)
+    try:
+        if len(pages) == 1:
+            await call.message.answer_photo(pages[0], caption=header, parse_mode=None)
+        else:
+            media = [InputMediaPhoto(media=fid) for fid in pages]
+            media[0].caption = header
+            media[0].parse_mode = None
+            await call.message.answer_media_group(media)
+    except TelegramBadRequest as e:
+        log.exception("Failed to publish HW pages")
+        await call.message.answer(
+            f"⚠️ Не вдалося опублікувати сторінки Д/З: {e.message}\n"
+            "Спробуйте натиснути «Готово» ще раз, або почніть заново через головне меню.",
+            reply_markup=homework_pages_done_kb(),
+        )
+        await call.answer()
+        return
 
     await state.update_data(task_index=1, task_photos=[])
     await state.set_state(HomeworkStates.task_photos)
@@ -120,15 +137,26 @@ async def hw_task_done(call: CallbackQuery, state: FSMContext):
 
     task_index = data["task_index"]
     count = data["count"]
-    caption = f"*{_header(data)}*\n\n*Завдання {task_index}*"
+    caption = f"{_header(data)}\n\nЗавдання {task_index}"
 
-    if len(photos) == 1:
-        await call.message.answer_photo(photos[0], caption=caption, parse_mode="Markdown")
-    else:
-        media = [InputMediaPhoto(media=fid) for fid in photos]
-        media[0].caption = caption
-        media[0].parse_mode = "Markdown"
-        await call.message.answer_media_group(media)
+    await close_menu(call)
+    try:
+        if len(photos) == 1:
+            await call.message.answer_photo(photos[0], caption=caption, parse_mode=None)
+        else:
+            media = [InputMediaPhoto(media=fid) for fid in photos]
+            media[0].caption = caption
+            media[0].parse_mode = None
+            await call.message.answer_media_group(media)
+    except TelegramBadRequest as e:
+        log.exception("Failed to publish HW task photos")
+        await call.message.answer(
+            f"⚠️ Не вдалося опублікувати завдання {task_index}: {e.message}\n"
+            "Спробуйте натиснути «Готово» ще раз.",
+            reply_markup=homework_task_done_kb(),
+        )
+        await call.answer()
+        return
 
     if task_index >= count:
         await state.clear()

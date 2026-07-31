@@ -1,8 +1,19 @@
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+# Хостинг (Railway тощо) зазвичай працює у UTC, тому весь "поточний час" бота
+# прив'язуємо до українського часового поясу, а не до системного часу сервера.
+TZ = ZoneInfo("Europe/Kyiv")
+
+
+def now() -> datetime:
+    """Поточний час у Києві, як наївний datetime (без tzinfo), щоб арифметика
+    з рештою коду (яка теж наївна) працювала без помилок."""
+    return datetime.now(TZ).replace(tzinfo=None)
 
 
 def now_str() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def parse_dt(s: str) -> datetime:
